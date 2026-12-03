@@ -4,9 +4,9 @@ Initialization of all files into the planes package
 """
 import importlib
 
-from . import data, gt, vggt_model, ransac, aggregation, metrics, pipeline, planar_head
-#Order for reloading: a module must be reloaded after the modules it imports from
-_ORDER = ["data", "gt", "vggt_model", "ransac", "aggregation", "metrics", "pipeline", "planar_head"]
+from . import data, gt, vggt_model, ransac, aggregation, metrics, pipeline, scannet
+
+_ORDER = ["data", "gt", "vggt_model", "ransac", "aggregation", "metrics", "pipeline", "scannet"]
 
 
 def set_root(path):
