@@ -182,3 +182,110 @@ def gt_frame(f, tol_mm=30, tol_rel=0.01, min_inliers=0.5, min_pixels=500, layout
         planes.append({"label": k, "id": int(pid), "type": CLASS_TYPE.get(cls, "other"),
                        "nyu": nyu, "n": n, "d": float(d), "pixels": int(keep.sum())})
     return {"mask": mask, "planes": planes, "points": P, "valid": valid}
+
+
+# ---------------------------------------------------------------------
+# Baseline on ScanNet: the same pipeline as for Structured3D rooms
+# ---------------------------------------------------------------------
+
+def pick_frames(scene, n_frames=3, start=0):
+    """n_frames consecutive frames of the 25k subset (100 video frames apart, so the views overlap),
+    starting from the start-th frame; frames with an invalid camera pose are skipped."""
+    names = scene_frames(scene)[start:]
+    out = []
+    for n in names:
+        s, i = n.split("/")
+        pose = np.loadtxt(f"{FRAMES_ROOT}/{s}/pose/{int(i):06d}.txt")
+        if np.isfinite(pose).all():
+            out.append(n)
+        if len(out) == n_frames:
+            break
+    return out
+
+
+def run_vggt(model, names):
+    """VGGT on several frames of one scene (same outputs as vggt_model.run_vggt)."""
+    import torch
+    from vggt.utils.load_fn import load_and_preprocess_images
+    from vggt.utils.pose_enc import pose_encoding_to_extri_intri
+
+    dtype = torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
+    imgs = load_and_preprocess_images([rgb_path(n) for n in names]).to("cuda")
+    with torch.no_grad(), torch.autocast("cuda", dtype=dtype):
+        pr = model(imgs)
+    ex, ik = pose_encoding_to_extri_intri(pr["pose_enc"], imgs.shape[-2:])
+    out = {"depth": pr["depth"][0, ..., 0].float().cpu().numpy(),
+           "conf": pr["depth_conf"][0].float().cpu().numpy(),
+           "extr": ex[0].float().cpu().numpy(),
+           "intr": ik[0].float().cpu().numpy()}
+    del pr, imgs
+    torch.cuda.empty_cache()
+    return out
+
+
+_VGGT_CACHE = {}
+
+
+def process_scene(scene, model, n_frames=3, start=0, conf_pct=30, scale_mode="self",
+                  return_planes=False, **find_kw):
+    """Baseline for n_frames views of one ScanNet scene: planes in every frame, evaluation
+    against PlaneRCNN GT (walls, floor, ceiling), merging across views.
+    find_kw go to pipeline.find_planes (inframe_merge, boundary, ...). Same outputs as
+    pipeline.process_room."""
+    import cv2 as _cv2
+    from . import aggregation, metrics, pipeline
+
+    names = pick_frames(scene, n_frames, start)
+    key = tuple(names)
+    if key not in _VGGT_CACHE:
+        _VGGT_CACHE[key] = run_vggt(model, names)
+    v = _VGGT_CACHE[key]
+    loaded = [load_frame(n) for n in names]
+    sc, eval_fix = pipeline._scales(v, loaded, scale_mode, conf_pct)
+
+    rows, items, frames_out = [], [], []
+    for s, f in enumerate(loaded):
+        z = v["depth"][s] * sc
+        P = pipeline.data.backproject(z, v["intr"][s])
+        valid = v["conf"][s] > np.percentile(v["conf"][s], conf_pct)
+        lab, planes = pipeline.find_planes(P, z, valid, **find_kw)
+
+        H, W = f["depth"].shape
+        lab_full = _cv2.resize(lab, (W, H), interpolation=_cv2.INTER_NEAREST)
+        g = gt_frame(f)
+        planes_eval = [{**p, "d": p["d"] * eval_fix} for p in planes]
+        m = metrics.evaluate(lab_full, planes_eval, g)
+        gt_id = {q["label"]: q["id"] for q in g["planes"]}
+        match = {a: gt_id[b] for a, b, _, _ in m.pop("pairs")}
+        rows.append({"кадр": f["name"], **m})
+
+        R, t = v["extr"][s][:, :3], v["extr"][s][:, 3] * sc
+        for it in aggregation.to_world(planes, lab, P, R, t):
+            items.append({**it, "frame": s, "gt_id": match.get(it["label"])})
+        if return_planes:
+            frames_out.append({"name": f["name"], "rgb": f["rgb"], "gt": g["mask"],
+                               "lab_full": lab_full, "planes": planes})
+
+    gid = aggregation.merge_items(items)
+    merge = {"кімната": scene, "кадрів": len(names), "масштаб_помилка": round(eval_fix, 3),
+             "площин_до": len(items), "площин_після": max(gid) if gid else 0,
+             **metrics.merge_consistency(items, gid)}
+    if return_planes:
+        return rows, merge, frames_out
+    return rows, merge
+
+
+def run_all(model, scenes, **kw):
+    """Baseline over many scenes -> (summary, table per frame, table of merging per scene)."""
+    import pandas as pd
+    from . import metrics
+    rows, merges = [], []
+    for sc_name in scenes:
+        r, m = process_scene(sc_name, model, **kw)
+        rows += r
+        merges.append(m)
+    summ = metrics.summarize(rows)
+    mg = pd.DataFrame(merges)
+    summ["злито_правильно"] = f'{mg["злито_правильно"].sum()}/{mg["стін_на_2+_кадрах"].sum()}'
+    summ["злито_різні"] = int(mg["злито_різні"].sum())
+    return summ, pd.DataFrame(rows), mg
