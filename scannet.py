@@ -113,6 +113,17 @@ def backproject(depth, K):
     return np.stack([(u - K[0, 2]) / K[0, 0] * depth, (v - K[1, 2]) / K[1, 1] * depth, depth], -1)
 
 
+def _plane_to_camera(p_w, pose):
+    """Annotated plane (vector n*d in scene coordinates, metres, n.X = d) -> (n, d) in camera
+    coordinates, mm, our convention n.X + d = 0 with d > 0."""
+    off = np.linalg.norm(p_w)
+    n_w = p_w / off
+    E = np.linalg.inv(pose)                              # scene -> camera
+    n = E[:3, :3] @ n_w
+    d = -(off + n @ E[:3, 3]) * 1000                     # n.X = off_c  ->  n.X + d = 0
+    return (-n, -d) if d < 0 else (n, d)
+
+
 _INFO_CACHE = {}
 
 
@@ -151,11 +162,20 @@ def gt_frame(f, tol_mm=30, tol_rel=0.01, min_inliers=0.5, min_pixels=500, layout
         m = (f["seg"] == pid) & valid
         if m.sum() < min_pixels:
             continue
-        n, d = fit_plane_pca(P[m])
-        on = np.abs(P[m] @ n + d) < tol[m]
+        X, t = P[m], tol[m]
+        # start from the annotated plane (moved into the camera frame): it can be off by ~10 cm,
+        # but it is not tilted by furniture inside the mask, as a PCA over all pixels would be
+        n, d = _plane_to_camera(planes_w[pid], f["pose"])
+        on = np.abs(X @ n + d) < np.maximum(150, 0.05 * X[:, 2])   # loose: 15 cm or 5 % of depth
+        if on.sum() < 3:
+            on = np.ones(len(X), bool)
+        for _ in range(3):                                 # refit on inliers, tighten
+            n, d = fit_plane_pca(X[on])
+            on = np.abs(X @ n + d) < t
+            if on.sum() < 3:
+                break
         if on.mean() < min_inliers:
             continue
-        n, d = fit_plane_pca(P[m][on])                     # refit on inliers only
         keep = m & (np.abs(P @ n + d) < tol)
         k = len(planes) + 1
         mask[keep] = k
