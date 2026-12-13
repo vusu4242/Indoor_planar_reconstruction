@@ -221,10 +221,10 @@ Saved to `results/<tag>/`:
 
 ## 7. Repository structure
 
-```
-planes/
+src/planes/
 ├── data.py          Structured3D loading, cameras, back-projection
 ├── gt.py            building GT planes from layout.json
+├── scannet.py       ScanNet + PlaneRCNN loading, GT, baseline runner
 ├── vggt_model.py    running VGGT
 ├── ransac.py        PCA plane fit and Sequential RANSAC
 ├── aggregation.py   cleaning, merging pieces, boundary filter, cross-view merging
@@ -234,7 +234,11 @@ planes/
 ├── planar_head.py   experimental (in development)
 ├── split.json       train / val / test scene split
 └── __init__.py
-```
+notebooks/
+├── 01-data-exploration-structured3d.ipynb
+├── 02-baseline-structured3d.ipynb
+├── 03-experiments-structured3d.ipynb
+└── 04-baseline-scannet.ipynb
 
 ## 8. AI usage
 
