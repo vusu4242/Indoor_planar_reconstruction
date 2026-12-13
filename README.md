@@ -96,20 +96,63 @@ Evaluation protocol (`metrics.py`):
 
 > All parameters are tuned on `val`. Final `test` numbers are added once, after the parameters are frozen.
 
-### Ablation on val (self scale)
+### Ablation on val (`self` scale)
 
 | Configuration | TP | FP | FN | Precision | Recall | F1 | mIoU | Angle, ° | Offset, mm |
 |---|---|---|---|---|---|---|---|---|---|
-| RANSAC + cleaning | 1155 | 6359 | 1186 | 0.15 | 0.49 | 0.23 | 0.77 | 2.5 | 78.1 |
-| + merging pieces | 1307 | 4381 | 1034 | 0.23 | 0.56 | 0.33 | 0.78 | 2.45 | 77.7 |
-| + boundary filter (main method) | 1041 | 1603 | 1300 | 0.39 | 0.44 | 0.42 | 0.78 | 1.74 | 67.6 |
-| main method, GT scale (upper bound) | 1077 | 1657 | 1264 | 0.39 | 0.46 | 0.42 | 0.78 | 1.87 | 68.8 |
+| RANSAC + cleaning | 1159 | 6363 | 1182 | 0.15 | 0.50 | 0.24 | 0.77 | 2.57 | 80.7 |
+| + merging pieces | 1300 | 4395 | 1041 | 0.23 | 0.56 | 0.32 | 0.78 | 2.52 | 80.0 |
+| + boundary filter (main method) | 1029 | 1622 | 1312 | 0.39 | 0.44 | 0.41 | 0.78 | 1.77 | 69.9 |
+| main method, GT scale (upper bound) | 1074 | 1688 | 1267 | 0.39 | 0.46 | 0.42 | 0.78 | 1.95 | 71.3 |
 
 ### Cross-view merging (val)
 
 | Walls seen in 2+ frames | Merged correctly | Wrong merges |
 |---|---|---|
-| 278 | 203 (73%) | 0 |
+| 279 | 200 (72%) | 0 |
+
+Notebook: `notebooks/02-baseline-structured3d.ipynb`.
+
+
+
+### Experiments with the baseline (first 20 val rooms)
+
+Each experiment changes one thing; details in `notebooks/03-experiments-structured3d.ipynb`.
+
+| Experiment | Result |
+|---|---|
+| confidence threshold `conf_pct` | matters most: 10 % → F1 0.51 (default 30 %: 0.43) |
+| minimal piece size `clean_min_frac` | 0.02 → F1 0.48 (default 0.005: 0.43) |
+| boundary filter threshold `max_behind` | small effect (F1 0.42–0.44 for 0.01–0.08); without the filter 0.35 |
+| boundary filter variants, opening / closing, bilateral filter, `ransac_min_frac` | no gain |
+| scale from GT instead of our estimate | F1 0.43 → 0.44: the scale is not a bottleneck |
+| perfect semantics instead of the boundary filter (oracle) | F1 0.43 → 0.57: upper bound for the planar head |
+
+Also tried and removed: cutting the frame into regions before RANSAC, CLAHE on the photos before VGGT.
+
+
+## Baseline on real photos: ScanNet
+
+**Data.** ScanNet v2, preprocessed subset `scannet_frames_25k` (every 100th video frame: photo, depth,
+camera pose, NYU40 labels) and plane annotations from [PlaneRCNN](https://github.com/NVlabs/planercnn).
+ScanNet access requires signing its Terms of Use; the data is not included in this repository.
+
+**GT** (`scannet.py`): only walls, floor and ceiling (NYU40 class from `plane_info.npy`); the annotated
+plane is refitted on the GT depth, and only pixels within max(30 mm, 1 % of depth) of it are kept.
+
+**Evaluation:** 100 scenes of the official ScanNet val split, 3 consecutive frames per scene.
+
+| Configuration | Precision | Recall | F1 | mIoU | Angle, ° | Offset, mm | Merged correctly | Wrong merges |
+|---|---|---|---|---|---|---|---|---|
+| without boundary filter | 0.11 | 0.50 | 0.18 | 0.80 | 4.5 | 67 | 71/96 | 4 |
+| with boundary filter (baseline) | 0.35 | 0.44 | 0.39 | 0.82 | 2.7 | 49 | 67/84 | 2 |
+
+The method works on real photos with a small loss (Structured3D: F1 0.41). Real rooms have more flat
+furniture: without the boundary filter there are 8 false planes per correct one.
+Notebook: `notebooks/04-baseline-scannet.ipynb`.
+
+
+
 ### Limitations
 
 - The `self` scale is heuristic (a fixed "typical" depth of 2.5 m), so plane distances carry a systematic error if the room is much larger or smaller than typical.
