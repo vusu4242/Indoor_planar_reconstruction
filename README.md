@@ -261,3 +261,182 @@ Planar head - Maksym Prokopets(in progress)\
 - **VGGT**: Wang et al., *VGGT: Visual Geometry Grounded Transformer*, CVPR 2025. <https://github.com/facebookresearch/vggt>
 - **Structured3D**: Zheng et al., *Structured3D: A Large Photo-realistic Dataset for Structured 3D Modeling*, ECCV 2020. <https://structured3d-dataset.org/>
 
+## Planar head
+
+### Why we need it
+
+The baseline finds planes only from geometry. RANSAC takes the 3D points from VGGT depth and finds flat areas, but it does not know what a wall is. On real rooms from ScanNet it finds a lot of tables, cupboards and shelves. Without the boundary filter the baseline has precision 0.11 and F1 0.18 on val. The boundary filter removes most of these planes, but it also removes some real walls.
+
+The idea of the planar head is to tell the pipeline which pixels are wall, floor or ceiling before RANSAC starts. Then RANSAC only works on the right pixels and does not need to guess.
+
+### How it works
+
+VGGT stays frozen, we do not train it. We only train a small network on top of it. For every frame:
+
+1. VGGT gives depth, confidence, cameras and its internal features. We take the features from 4 layers of VGGT (layers 4, 11, 17 and 23). Each layer gives a grid of 28 by 37 patches, each patch is a vector of size 2048.
+2. The head turns each layer into a feature map of its own resolution and joins them step by step, from the deepest layer to the first one, until it gets one feature map with the full image size (518 by 392). This is the same idea as in the DPT depth model.
+3. We also give the head a small hint from depth: normalized depth and how fast depth changes left to right and top to bottom. This helps to see where one surface ends and another starts.
+4. From this the head predicts three things for every pixel:
+   - class: other, wall, floor or ceiling;
+   - normal of the surface;
+   - a short vector of 8 numbers (embedding). Pixels from the same wall should get similar vectors, pixels from different walls should get different ones.
+
+### How planes are built from the head output
+
+1. We take only pixels that passed the VGGT confidence filter, have class wall, floor or ceiling, and the head is sure about the class (probability at least 0.45).
+2. Walls: RANSAC runs only on wall pixels. Then small pieces of the same wall are joined if they have a similar normal, a similar distance and a similar embedding.
+3. Floor and ceiling: RANSAC runs separately for each, at most 3 planes each.
+4. Optionally the boundary filter from the baseline can be added on top.
+
+The main difference from the baseline: semantics is used before RANSAC, as a mask of input pixels, and not after RANSAC as a filter of found planes. We checked that this matters. Even perfect classes from the ground truth, if used as a filter after RANSAC, give F1 0.51 on hold-out, while the head used before RANSAC gives 0.53.
+
+### Training
+
+The head learns from ScanNet labels. The loss has three parts: cross entropy for the class, cosine plus L1 error for the normal, and a pull and push loss for the embedding (it pulls pixels of one plane together and pushes different planes apart).
+
+| Setting | Value |
+|---|---|
+| Train data | 300 ScanNet scenes, 3 frames each |
+| Class labels | NYU40 labels turned into other, wall, floor, ceiling |
+| Optimizer | AdamW, learning rate 0.0003, weight decay 0.0001, 1 warm-up epoch, then cosine |
+| Batch | 1 scene (3 frames), gradient clipping 1.0 |
+| Epochs | 20, about 9.5 minutes each on a Kaggle T4 GPU |
+| Model selection | best epoch by semantic mIoU on the hold-out set |
+
+To save time we run VGGT only once per scene and keep its features on disk (about 51 MB per scene). Building this cache took about 16 minutes for all 440 scenes.
+
+## Notebook 03: training the head and first evaluation
+
+### Data split
+
+| Set | Scenes | What for |
+|---|---|---|
+| train | 300 | training the head |
+| hold-out | 40 | choosing the epoch and all thresholds |
+| val | first 100 scenes of the official ScanNet val (300 frames, 761 planes) | final numbers, run only once |
+
+The hold-out scenes are separated from train by room. In ScanNet one room can have several scans (for example scene0000_00, scene0000_01, scene0000_02), and all scans of one room always go to the same set.
+
+### Training curve
+
+| Epoch | Train loss | Hold-out loss | mIoU | Wall | Floor | Ceiling |
+|---|---|---|---|---|---|---|
+| 1 | 0.81 | 0.51 | 0.59 | 0.66 | 0.87 | 0.00 |
+| 5 | 0.36 | 0.40 | 0.76 | 0.71 | 0.88 | 0.58 |
+| 11 (selected) | 0.20 | 0.41 | 0.76 | 0.69 | 0.89 | 0.61 |
+| 20 | 0.11 | 0.47 | 0.72 | 0.66 | 0.88 | 0.50 |
+
+What we see:
+- Floor is easy for the head from the first epoch. Walls stay at about 0.7. Ceiling is the hardest: the head learns it only after a few epochs, and the result jumps from epoch to epoch because there are few ceiling pixels in the frames.
+- After about epoch 5 the head starts to overfit: train loss keeps going down, but hold-out loss goes up.
+- Epochs 5 and 11 have almost the same mIoU (0.759 and 0.761), so which one is "best" is decided by noise. In our first run epoch 5 was selected, in the final run epoch 11.
+- For the final F1 the epoch almost does not matter. On hold-out it is 0.55, 0.53, 0.53, 0.54 and 0.52 for epochs 5, 8, 11, 17 and 20. So 8 epochs would be enough.
+
+### Results on hold-out
+
+| Method | Precision | Recall | F1 | Angle, deg | Distance, mm |
+|---|---|---|---|---|---|
+| Baseline (with boundary filter) | 0.40 | 0.50 | 0.44 | 2.27 | 44.3 |
+| Baseline without boundary filter | 0.13 | 0.54 | 0.20 | 3.34 | 48.4 |
+| GT classes as a filter after RANSAC | 0.54 | 0.49 | 0.51 | 2.32 | 45.5 |
+| Head | 0.53 | 0.53 | 0.53 | 3.70 | 60.4 |
+| Head with boundary filter | 0.58 | 0.49 | 0.53 | 2.36 | 47.3 |
+
+We also checked the thresholds on hold-out. The class probability threshold from 0.3 to 0.9 gives F1 between 0.52 and 0.53, so we kept 0.45. For the baseline we tried a stricter boundary filter (max_behind 0.01 instead of 0.03): it gives F1 0.46 instead of 0.44. We call it "baseline tuned" and use it as a fair comparison for the head.
+
+### Results on val
+
+| Method | Precision | Recall | F1 | Angle, deg | Distance, mm | Merged correctly |
+|---|---|---|---|---|---|---|
+| Baseline | 0.36 | 0.44 | 0.40 | 2.64 | 46.4 | 67 of 87 |
+| Baseline without boundary filter | 0.11 | 0.50 | 0.18 | 3.57 | 59.8 | 73 of 96 |
+| GT classes as a filter after RANSAC | 0.46 | 0.43 | 0.44 | 3.05 | 56.6 | 70 of 87 |
+| Baseline tuned | 0.41 | 0.42 | 0.41 | 2.62 | 46.5 | 66 of 86 |
+| Head | 0.51 | 0.51 | 0.51 | 2.85 | 52.7 | 76 of 108 |
+| Head with boundary filter | 0.57 | 0.47 | 0.51 | 2.76 | 52.1 | 68 of 99 |
+
+The head gives F1 0.51 against 0.41 for the tuned baseline, so about 0.10 better. Results on hold-out and on val agree, so the thresholds were not fitted to the hold-out set. The cost is a bit worse geometry: the angle error goes from 2.6 to 2.9 degrees and the distance error from 46 to 53 mm.
+
+## Notebook 04: error analysis and mask growing
+
+In this notebook we tried to understand where the head still loses F1, and how to fix it. Every choice here was made on hold-out. Val was used only for the final table.
+
+### The class map is good, the plane masks are not
+
+When we look at the frames, the head predicts the class of almost every pixel correctly. But the planes built from it often cover only part of a wall.
+
+The reason is the VGGT confidence filter. VGGT is very confident on chairs, edges and corners, but its confidence is almost zero on smooth, plain walls and floor. We drop the 30% least confident pixels, so from a big plain wall only thin stripes are left. Example for one wall in scene0420_00: the wall has 22116 pixels, RANSAC puts 15306 of them into one plane and the rest into small pieces, and after cleaning only 9960 pixels are left in the biggest plane.
+
+We also compared what kind of planes the head finds, and what it would find with perfect classes from the ground truth (oracle):
+
+| Predicted plane compared to GT (hold-out) | Head | Oracle |
+|---|---|---|
+| Matches a GT plane (IoU at least 0.5) | 127 | 149 |
+| Only a piece of one GT plane | 56 | 51 |
+| Covers several GT planes | 48 | 41 |
+| Mostly where GT has no plane | 44 | 26 |
+
+With perfect classes there are almost as many pieces as with the head. So the pieces are not a problem of the classifier, they come from how the planes are built.
+
+### How much better semantics could help (hold-out)
+
+| Variant | Precision | Recall | F1 |
+|---|---|---|---|
+| Head | 0.53 | 0.53 | 0.53 |
+| Oracle classes from NYU40 labels | 0.62 | 0.59 | 0.61 |
+| Head with mask growing | 0.61 | 0.61 | 0.61 |
+| Oracle NYU40 classes with mask growing | 0.72 | 0.69 | 0.70 |
+| Oracle class only where a GT plane exists, with mask growing | 0.80 | 0.68 | 0.73 |
+
+Perfect semantics would add about 0.09 to 0.12 F1 on top of the head. The last oracle has a lot fewer false planes. The reason is that the NYU40 labels mark as wall also places where the plane annotation (PlaneRCNN) has no plane, and the head learns exactly these labels. This was the idea for run02 (notebook 05).
+
+### Mask growing
+
+Mask growing is a simple step after the planes are found. The plane equation is still fitted only on reliable pixels. After that we add to the plane mask the pixels that were dropped by the confidence filter but lie close to this plane. Close means: the distance to the plane is smaller than 150 mm or 6% of the depth, whichever is bigger. For the head we also require that the pixel has the same class as the plane, with probability at least 0.45. For the baseline there are no classes, so this check is skipped. The plane equations do not change.
+
+| Tolerance (hold-out, head) | F1 | mIoU | Angle, deg | Distance, mm |
+|---|---|---|---|---|
+| No growing | 0.53 | 0.81 | 3.70 | 60.4 |
+| 100 mm or 4% | 0.60 | 0.89 | 3.95 | 64.0 |
+| 150 mm or 6% (chosen) | 0.61 | 0.89 | 4.63 | 76.4 |
+| 250 mm or 10% | 0.62 | 0.89 | 5.31 | 97.8 |
+
+We chose 150 mm or 6% in our first run, where it gave the best balance. In the final run 100 mm or 4% gives almost the same F1 with better geometry, but we did not change the parameter after the fact, to keep the protocol honest.
+
+To compare fairly, we added the same mask growing to the baseline too.
+
+### Final results on val
+
+| Method | Precision | Recall | F1 (95% interval) | Angle, deg | Distance, mm | Merged correctly |
+|---|---|---|---|---|---|---|
+| Baseline | 0.36 | 0.44 | 0.40 (0.36 to 0.44) | 2.64 | 46.4 | 67 of 87 |
+| Baseline tuned | 0.41 | 0.42 | 0.41 (0.37 to 0.46) | 2.62 | 46.5 | 66 of 86 |
+| Baseline tuned with mask growing | 0.54 | 0.55 | 0.55 (0.51 to 0.59) | 3.79 | 62.3 | 80 of 120 |
+| Head | 0.51 | 0.51 | 0.51 (0.47 to 0.56) | 2.85 | 52.7 | 76 of 108 |
+| Head with mask growing | 0.66 | 0.65 | 0.65 (0.62 to 0.69) | 3.09 | 61.6 | 92 of 142 |
+| Head with boundary filter and mask growing | 0.73 | 0.60 | 0.66 (0.62 to 0.70) | 2.95 | 59.7 | 82 of 128 |
+
+The 95% intervals were computed with a bootstrap over scenes in notebook 05.
+
+Main points:
+- Mask growing alone adds about 0.14 F1, both for the baseline and for the head.
+- With the same post-processing the head is still better than the baseline: 0.65 against 0.55. The intervals do not overlap, so the difference is not random.
+- Compared to the original baseline, the best version finds 497 correct planes instead of 333, and makes 261 wrong ones instead of 587. With the boundary filter on top it makes only 167 wrong planes.
+- The two best versions have the same F1. One has higher recall, the other higher precision and slightly better geometry.
+
+### What did not help
+
+| What we tried (hold-out) | Result |
+|---|---|
+| Confidence filter from 0% to 30% of dropped pixels | head F1 0.53 to 0.55, lower values make the distance error much worse (up to 73 mm) |
+| Class probability threshold from 0.3 to 0.9 | F1 0.52 to 0.53 |
+| Larger RANSAC tolerance (up to 60 mm or 6%) | head F1 0.52 to 0.54, baseline gets worse, geometry gets worse for both |
+| Average of 4 epochs (5, 8, 11, 14) with mask growing | F1 0.62 against 0.61, inside the noise |
+
+### Limitations
+
+- Merging across views is worse with the head than with the baseline: 65% of walls seen in 2 or more frames are merged correctly, against 77% for the baseline. The merge thresholds were set by hand and we did not tune them.
+- With mask growing the geometry becomes worse (angle about 3 degrees instead of 2.6, distance about 60 mm instead of 46 mm). Mask growing does not change the plane equations. The angle and distance are averaged only over matched planes, and with growing more hard planes get matched.
+- The head learns NYU40 classes, but the metric uses PlaneRCNN planes. Some real walls have no plane in PlaneRCNN, so they count as errors for every method.
+- Hold-out has only 40 scenes and we trained with one seed. The same code run twice gave a different best epoch (5 and 11) and final F1 from 0.65 to 0.69 for the head with mask growing. Differences of 0.01 to 0.02 F1 should not be taken seriously.
+- Mask growing is written inside the notebooks (04 and 05) and is not yet a part of the code in src.
