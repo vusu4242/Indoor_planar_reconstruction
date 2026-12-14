@@ -440,3 +440,110 @@ Main points:
 - The head learns NYU40 classes, but the metric uses PlaneRCNN planes. Some real walls have no plane in PlaneRCNN, so they count as errors for every method.
 - Hold-out has only 40 scenes and we trained with one seed. The same code run twice gave a different best epoch (5 and 11) and final F1 from 0.65 to 0.69 for the head with mask growing. Differences of 0.01 to 0.02 F1 should not be taken seriously.
 - Mask growing is written inside the notebooks (04 and 05) and is not yet a part of the code in src.
+
+
+## Notebook 05: run02 (labels only where a plane exists) and confidence intervals
+
+### Why we need it
+
+In notebook 04 the best oracle was not "perfect NYU40 classes" but "perfect class only where PlaneRCNN has a plane": it reached F1 0.73 on hold-out with only 47 false planes (the head with mask growing: F1 0.61, 106 false planes). The head is trained on NYU40 labels, which mark as wall also places where the plane annotation has no plane. So the idea of run02 is simple: train the head on labels that exist only where a ground-truth plane exists, and it should stop proposing planes there.
+
+The second goal of this notebook is statistics. All earlier tables are single numbers on 100 scenes, and our own reruns of run01 moved by 0.04 F1. Here we add 95% confidence intervals (bootstrap over scenes) for the main claims of the report.
+
+### What was changed
+
+Everything else (VGGT features, head architecture, loss, hold-out, val, metrics, plane building, mask growing 150 mm or 6%, thresholds) is the same as for run01. The hold-out and val sets are the same scenes: the baseline numbers on them are identical to notebooks 03 and 04 (for example 333 TP, 587 FP, 428 FN on val).
+
+| Setting | run01 | run02 |
+|---|---|---|
+| Class labels | NYU40 turned into other, wall, floor, ceiling | class only where a GT plane exists, otherwise "other" |
+| Train scenes | 300 | 600 |
+| Epochs | 20 | 8 |
+| Weight decay | 0.0001 | 0.01 |
+| Epoch time on a Kaggle T4 | about 9.5 minutes | about 17.5 minutes |
+| Feature cache | 26 GB | 44 GB |
+
+Three things changed at the same time (labels, data size, regularisation), so a difference between run01 and run02 cannot be assigned to the labels alone. We did not have time for the clean experiment (300 scenes, old weight decay, new labels).
+
+### Training curve
+
+| Epoch | Train loss | Hold-out loss | mIoU | Wall | Floor | Ceiling |
+|---|---|---|---|---|---|---|
+| 1 | 0.68 | 0.45 | 0.66 | 0.64 | 0.84 | 0.30 |
+| 4 (selected) | 0.37 | 0.37 | 0.70 | 0.66 | 0.85 | 0.42 |
+| 5 | 0.32 | 0.37 | 0.70 | 0.66 | 0.85 | 0.41 |
+| 8 | 0.23 | 0.36 | 0.69 | 0.61 | 0.86 | 0.41 |
+
+What we see:
+- The overfitting is much weaker than in run01: hold-out loss stays between 0.36 and 0.40 from epoch 2 to 8, and the train loss at the end is 0.23 (0.11 for run01). More data and stronger weight decay did what they should.
+- Epochs 4 and 5 have the same mIoU (0.701 and 0.699), so the selected epoch is again decided by noise.
+- The mIoU of run02 (0.70) cannot be compared with run01 (0.76): they are measured against different labels. In run02 the "other" class contains also the walls without a GT plane, which are hard to predict. The normal error is comparable (7.1° at the selected epoch 4, 5.8° at epoch 8, against 6.7° for run01).
+
+### Results on hold-out
+
+| Method | Precision | Recall | F1 | Angle, deg | Distance, mm | Merged correctly |
+|---|---|---|---|---|---|---|
+| Baseline tuned with mask growing | 0.53 | 0.58 | 0.55 | 3.37 | 58.7 | 27 of 42 |
+| run01: Head | 0.53 | 0.53 | 0.53 | 3.70 | 60.4 | 28 of 45 |
+| run01: Head with mask growing | 0.61 | 0.61 | 0.61 | 4.63 | 76.4 | 30 of 51 |
+| run02: Head | 0.59 | 0.51 | 0.55 | 2.66 | 48.9 | 24 of 41 |
+| run02: Head with mask growing | 0.68 | 0.59 | 0.63 | 2.84 | 51.5 | 26 of 45 |
+| run02: Head with boundary filter and mask growing | 0.72 | 0.56 | 0.63 | 2.46 | 49.6 | 27 of 43 |
+
+On hold-out run02 looks a little better than run01 (0.63 against 0.61) and has clearly better geometry. The oracle from notebook 04 (0.73) is far away: run02 gets only about 0.02 of the 0.12 F1 that perfect "plane-only" labels could give.
+
+### Results on val
+
+The same val[:100] as before. It was used for run02 once.
+
+| Method | Precision | Recall | F1 (95% interval) | Angle, deg | Distance, mm | Merged correctly |
+|---|---|---|---|---|---|---|
+| Baseline | 0.36 | 0.44 | 0.40 (0.36 to 0.44) | 2.64 | 46.4 | 67 of 87 |
+| Baseline tuned | 0.41 | 0.42 | 0.41 (0.37 to 0.46) | 2.62 | 46.5 | 66 of 86 |
+| Baseline tuned with mask growing | 0.54 | 0.55 | 0.55 (0.51 to 0.59) | 3.79 | 62.3 | 80 of 120 |
+| run01: Head | 0.51 | 0.51 | 0.51 (0.47 to 0.56) | 2.85 | 52.7 | 76 of 108 |
+| run01: Head with mask growing | 0.66 | 0.65 | 0.65 (0.62 to 0.69) | 3.09 | 61.6 | 92 of 142 |
+| run01: Head with boundary filter and mask growing | 0.73 | 0.60 | 0.66 (0.62 to 0.70) | 2.95 | 59.7 | 82 of 128 |
+| run02: Head | 0.55 | 0.50 | 0.52 (0.48 to 0.57) | 2.98 | 49.8 | 79 of 100 |
+| run02: Head with mask growing | 0.69 | 0.63 | 0.66 (0.62 to 0.70) | 3.06 | 52.7 | 92 of 133 |
+| run02: Head with boundary filter and mask growing | 0.75 | 0.58 | 0.65 (0.61 to 0.69) | 2.79 | 50.1 | 84 of 122 |
+
+Number of planes for the best versions with mask growing:
+
+| Method | Correct planes (TP) | Wrong planes (FP) | Missed planes (FN) |
+|---|---|---|---|
+| Baseline | 333 | 587 | 428 |
+| run01: Head with mask growing | 497 | 261 | 264 |
+| run02: Head with mask growing | 481 | 213 | 280 |
+| run02: Head with boundary filter and mask growing | 439 | 150 | 322 |
+
+### Confidence intervals
+
+For every method we resampled the 100 val scenes with replacement 2000 times and recomputed F1 each time (the scene is the unit, because the 3 frames of one scene are not independent). For differences we resample the same scenes for both methods (paired), which is a stricter test than comparing two separate intervals.
+
+| Difference in F1 (same scenes) | Value | 95% interval |
+|---|---|---|
+| run02 Head − Baseline tuned (no post-processing) | +0.111 | 0.078 to 0.145 |
+| run02 Head with mask growing − Baseline tuned with mask growing | +0.114 | 0.074 to 0.154 |
+| run02 Head with mask growing − run02 Head (effect of mask growing) | +0.139 | 0.107 to 0.171 |
+| run02 Head with mask growing − original Baseline | +0.265 | 0.224 to 0.306 |
+| run02 − run01 (both with mask growing) | +0.007 | −0.019 to 0.034 |
+
+Main points:
+- The two main claims of the report are significant: the head is better than the baseline (+0.11 without post-processing and +0.11 with the same post-processing), and mask growing adds about +0.14 F1. None of the intervals touches zero.
+- run02 is **not** better than run01. The difference is +0.007 and the interval contains zero. The only visible effect of the new labels is the balance between precision and recall: 48 fewer wrong planes (261 to 213, −18%) for 16 fewer correct planes (497 to 481, −3%).
+- The geometry of run02 is better when mask growing is on (distance 52.7 mm against 61.6 mm on val, 51.5 against 76.4 mm on hold-out). We do not know if this is an effect of the labels or of the stronger regularisation. The averages are taken only over matched planes, so they depend on how many hard planes are matched.
+- Merging across views does not change: 69% of walls seen in 2 or more frames are merged correctly with run02 (92 of 133), 65% with run01, 77% for the baseline. The number of wrong merges stays small (6 to 7).
+- The hypothesis from notebook 04 is only weakly confirmed. A head that learns "wall only where PlaneRCNN has a plane" closes a small part of the gap to the oracle. Our explanation, which we did not test: whether a wall has a PlaneRCNN plane depends on the annotation and is not visible in the image, so the head cannot learn it fully.
+
+### Which model is final
+
+run01 stays the final model. run02 gives no significant gain, and run01 was fixed first. We also do not pick the model with the higher number on val: the val set has now been used to compare two models, and the difference (0.007) is much smaller than the difference between two runs of the same run01 code (F1 0.65 against 0.69). If someone needs fewer false planes more than recall, run02 is a fine alternative.
+
+### Limitations
+
+- The intervals describe only the choice of val scenes. They do not include the variation from training (seed, selected epoch). Our two runs of the same run01 code differ by 0.04 F1 on val, which is bigger than the width of the interval for the run02 − run01 difference (about ±0.03). So the true uncertainty of any comparison between two trained heads is larger than the tables show.
+- run02 changes three things at once (see the table above), so the effect of the labels alone is unknown.
+- Val[:100] (300 frames, 761 planes) is a small set, and the head-versus-baseline comparison is on one dataset only.
+- The paired intervals were computed for run02 only. For the final model (run01) the report uses the unpaired intervals from the same bootstrap: head with mask growing 0.65 (0.62 to 0.69) against baseline tuned with mask growing 0.55 (0.51 to 0.59). They do not overlap, but the paired difference for run01 should be added (see the fixes list).
+- Mask growing and the bootstrap are written inside notebook 05 and are not yet part of the code in src.
