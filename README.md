@@ -433,53 +433,85 @@ run01 stays the final model. run02 does not demonstrate a statistically signific
 
 ## 8. Installation and usage
 
-Use a CUDA-enabled Python environment with PyTorch, VGGT, NumPy, SciPy, pandas and OpenCV installed. Install the repository dependencies and ensure VGGT is importable. From the repository root (Bash):
+### Installation
+
+A Python environment with a CUDA-enabled GPU and a compatible PyTorch installation is recommended.
+
+Clone the repository and navigate to its root directory. Install the project dependencies and the local Python package:
 
 ```bash
 pip install -r requirements.txt
-export PYTHONPATH="$PWD/src:$PYTHONPATH"
+pip install -e .
 ```
 
-On PowerShell, use `$env:PYTHONPATH = "$PWD/src"` instead of the export command. VGGT weights are downloaded on first use.
+The `requirements.txt` file specifies the required dependencies, including VGGT. The `pyproject.toml` file configures the installation of the local `planes` package, allowing both pipelines to be launched directly from the command line.
+
+Pretrained VGGT weights are downloaded on first use.
 
 ### Geometric baseline (Structured3D)
+
+The geometric baseline is implemented in `src/planes/pipeline.py`, with `src/planes/main.py` providing a command-line entry point.
+
+**Required inputs:**
+
+- Structured3D dataset, downloaded separately from the official website.
+- Dataset split provided in `src/planes/split.json`.
+
+Run a quick evaluation on two rooms:
 
 ```bash
 python -m planes.main --root /path/to/Structured3D --split val --limit 2
 ```
 
-Remove `--limit 2` for the full split. The ScanNet baseline evaluation utilities are in `scannet.py`.
+To evaluate the full validation split, run:
+
+```bash
+python -m planes.main --root /path/to/Structured3D --split val
+```
+
+The ScanNet baseline evaluation utilities are implemented in `src/planes/scannet.py`.
 
 #### Baseline CLI parameters
 
-| Parameter                                    | Description                                           |
-| -------------------------------------------- | ----------------------------------------------------- |
-| `--root`                                     | dataset folder (`scene_*/room*/view*/...`)            |
-| `--split {train,val,test}` or `--scenes ...` | which scenes to process                               |
-| `--limit N`                                  | only the first N rooms (for a quick check)            |
-| `--scale-mode {self,oracle}`                 | scale without GT (honest) or from GT (upper bound)    |
-| `--ablation`                                 | compare RANSAC / + merging pieces / + boundary filter |
-| `--conf-pct`                                 | percentage of least-confident pixels to drop          |
-| `--no-merge`, `--no-boundary`                | turn off merging pieces / the boundary filter         |
-| `--tag`, `--out`                             | run name / results folder                             |
+| Parameter                    | Description                                                  |
+| ---------------------------- | ------------------------------------------------------------ |
+| `--root`                     | Path to the Structured3D dataset (`scene_*/room*/view*/...`) |
+| `--split {train,val,test}`   | Dataset split to evaluate                                    |
+| `--scenes ...`               | Specific scenes to process                                   |
+| `--limit N`                  | Process only the first N rooms                               |
+| `--scale-mode {self,oracle}` | Estimate scale without GT or using GT depth                  |
+| `--ablation`                 | Compare RANSAC, merging pieces, and boundary filtering       |
+| `--conf-pct`                 | Percentage of least-confident pixels to discard              |
+| `--no-merge`                 | Disable merging of plane fragments                           |
+| `--no-boundary`              | Disable the boundary filter                                  |
+| `--tag`                      | Experiment name                                              |
+| `--out`                      | Output directory                                             |
 
-All parameters: `python -m planes.main --help`.
+For the complete list of available parameters:
+
+```bash
+python -m planes.main --help
+```
 
 ### Full Planar Head pipeline (ScanNet)
 
-The final learned pipeline combines frozen VGGT features, a trained Planar Head (Run01), class-guided plane detection, mask growing, and cross-view plane merging.
+The final learned pipeline combines frozen VGGT features, a trained Planar Head (Run01), semantic-guided RANSAC, mask growing, and cross-view plane merging.
 
-The implementation is available in `planar_pipeline.py`, with `main_head.py` providing a command-line entry point.
+The implementation is available in `src/planes/planar_pipeline.py`, with `src/planes/main_head.py` providing a command-line entry point.
 
 **Required inputs:**
 
-- ScanNet preprocessed frames (`scannet_frames_25k`).
-- PlaneRCNN annotations (`ScanNet_planes_25k.zip`).
-- A trained Run01 checkpoint (`runs/run01/best.pt`), obtained from the Run01 training experiment.
+- Preprocessed ScanNet frames (`scannet_frames_25k`).
+- PlaneRCNN plane annotations (`ScanNet_planes_25k.zip`).
+- A trained Run01 checkpoint (`runs/run01/best.pt`).
 - The official ScanNet validation scene list (`scannetv2_val.txt`).
 - A CUDA-enabled GPU.
 
-**Default configuration:**
+The datasets and trained Planar Head weights are not included in the repository. The Run01 checkpoint can be obtained by following the training procedure provided in `notebooks/05-planar-head-run01.ipynb`.
+
+The pipeline extracts VGGT features directly from the input images, so a precomputed feature cache is not required for inference.
+
+#### Default configuration
 
 | Parameter                       | Value    |
 | ------------------------------- | -------- |
@@ -492,7 +524,7 @@ The implementation is available in `planar_pipeline.py`, with `main_head.py` pro
 | Boundary filter                 | Disabled |
 | Scale estimation                | Self     |
 
-The pipeline extracts VGGT features directly from the input images, so a precomputed feature cache is not required.
+#### Running the pipeline
 
 ```bash
 python -m planes.main_head \
@@ -502,39 +534,77 @@ python -m planes.main_head \
     --scenes-file /path/to/scannetv2_val.txt
 ```
 
-Add `--limit 2` for a smoke test. Use the exact selected Run01 checkpoint and original evaluation frame selection for reproduction. The checkpoint must be obtained from the training run; no public download is specified here. Run `python -m planes.main_head --help` for all options.
+Replace the placeholder paths with the actual locations of the datasets and checkpoint.
+
+Add `--limit 2` to perform a quick evaluation on two scenes before running the full validation subset.
+
+To reproduce the reported final results, use the selected Run01 checkpoint, the original validation scene and frame selection, and the corresponding evaluation configuration.
+
+For the complete list of available parameters:
+
+```bash
+python -m planes.main_head --help
+```
 
 ### Evaluation outputs
 
-Both CLIs save evaluation outputs to `results/<tag>/` by default (`final_run01` for the head):
+Both command-line interfaces save evaluation outputs to `results/<tag>/` by default (`final_run01` for the Full Planar Head pipeline).
 
 | File          | Contents                                     |
 | ------------- | -------------------------------------------- |
-| `summary.csv` | overall metrics                              |
-| `frames.csv`  | metrics for every frame                      |
-| `merge.csv`   | merging of planes across views, per room     |
-| `config.json` | run parameters and evaluated rooms or scenes |
+| `summary.csv` | Overall evaluation metrics                   |
+| `frames.csv`  | Per-frame detection and geometry metrics     |
+| `merge.csv`   | Cross-view plane merging results             |
+| `config.json` | Run parameters and evaluated rooms or scenes |
+
+### Saved experimental results
+
+The [`results/`](results/) directory contains saved experimental outputs supporting the quantitative results reported in this README:
+
+- Geometric baseline evaluations on Structured3D and ScanNet.
+- Ablation studies and parameter tuning experiments.
+- Planar Head training histories and configurations for Run01 and Run02.
+- Mask growing experiments.
+- Final model comparisons on ScanNet.
+- Bootstrap confidence intervals and paired comparisons.
+
+The [`notebooks/`](notebooks/) directory contains the training procedures, ablation studies, error analysis, and statistical evaluation used throughout the project.
+
+Both reconstruction pipelines are implemented in `src/planes/` and can be launched independently of the research notebooks once the required datasets and model weights are available.
 
 ## 9. Repository structure
 
 ```text
-src/planes/
-├── data.py Structured3D loading, cameras, back-projection
-├── gt.py building GT planes from layout.json
-├── scannet.py ScanNet + PlaneRCNN loading, GT, baseline runner
-├── vggt_model.py running VGGT
-├── ransac.py PCA plane fit and Sequential RANSAC
-├── aggregation.py cleaning, merging pieces, boundary filter, cross-view merging
-├── metrics.py evaluation metrics
-├── pipeline.py geometric baseline pipeline
-├── main.py baseline CLI
-├── planar_pipeline.py full Planar Head pipeline
-├── main_head.py Planar Head CLI
-├── planar_head.py planar head: model, loss, planes from the head output
-├── split.json train / val / test scene split
-└── __init__.py
-notebooks/  # Training, ablations, error analysis and statistical evaluation
+indoor_planar_reconstruction/
+├── notebooks/               # Research experiments
+├── results/                 # Experimental results and evaluation metrics
+├── src/
+│   └── planes/
+│       ├── __init__.py
+│       ├── aggregation.py    # Plane cleaning and merging
+│       ├── data.py           # Structured3D data loading
+│       ├── gt.py             # Ground-truth plane construction
+│       ├── main.py           # Geometric baseline CLI
+│       ├── main_head.py      # Full Planar Head CLI
+│       ├── metrics.py        # Evaluation metrics
+│       ├── pipeline.py       # Geometric baseline pipeline
+│       ├── planar_head.py    # Planar Head architecture and training
+│       ├── planar_pipeline.py # Full Planar Head pipeline
+│       ├── ransac.py         # Plane fitting and Sequential RANSAC
+│       ├── scannet.py        # ScanNet loading and evaluation
+│       ├── split.json        # Structured3D dataset split
+│       └── vggt_model.py     # VGGT inference
+├── requirements.txt         # Project dependencies
+├── pyproject.toml           # Python package configuration
+└── README.md                # Project documentation
 ```
+
+The `src/planes/` package contains the implementation
+of both reconstruction pipelines. The `notebooks/`
+directory contains training experiments, ablation
+studies, error analysis and statistical evaluation.
+The `results/` directory stores the corresponding
+experimental outputs.
 
 ## 10. AI usage
 
